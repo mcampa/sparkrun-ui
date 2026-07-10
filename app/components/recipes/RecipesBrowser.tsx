@@ -1,7 +1,7 @@
 "use client";
 import { useMemo, useState, useEffect } from "react";
 import Link from "next/link";
-import { Rocket, Search, X } from "lucide-react";
+import { Rocket, Search, Star, X } from "lucide-react";
 import { Card, CardBody } from "@/app/components/ui/Card";
 import { Badge } from "@/app/components/ui/Badge";
 import { Button } from "@/app/components/ui/Button";
@@ -9,6 +9,7 @@ import { Select } from "@/app/components/ui/Select";
 import { Switch } from "@/app/components/ui/Switch";
 import { Input } from "@/app/components/ui/Field";
 import type { RecipeListItem } from "@/lib/schemas";
+import { rpc } from "@/lib/rpc/client";
 import { RecipeInfoPopover } from "./RecipeInfoPopover";
 import { RecipeShowDialog } from "./RecipeShowDialog";
 import { UpdateSparkrunButton } from "@/app/components/dashboard/UpdateSparkrunButton";
@@ -16,15 +17,46 @@ import { UpdateSparkrunButton } from "@/app/components/dashboard/UpdateSparkrunB
 export function RecipesBrowser({
   recipes,
   runningRecipes,
+  initialFavorites,
 }: {
   recipes: RecipeListItem[];
   runningRecipes: string[];
+  initialFavorites: string[];
 }) {
   const running = useMemo(() => new Set(runningRecipes), [runningRecipes]);
   const runningCount = useMemo(
     () => recipes.filter((r) => running.has(r.name)).length,
     [recipes, running],
   );
+
+  const [favorites, setFavorites] = useState<Set<string>>(() => new Set(initialFavorites));
+  const favoritesCount = useMemo(
+    () => recipes.filter((r) => favorites.has(r.name)).length,
+    [recipes, favorites],
+  );
+
+  const toggleFavorite = async (name: string) => {
+    const nextFavorite = !favorites.has(name);
+    // Optimistically flip, then reconcile with the persisted list from the
+    // server; revert if the write fails.
+    setFavorites((prev) => {
+      const next = new Set(prev);
+      if (nextFavorite) next.add(name);
+      else next.delete(name);
+      return next;
+    });
+    try {
+      const updated = await rpc.favorites.toggle({ name, favorite: nextFavorite });
+      setFavorites(new Set(updated));
+    } catch {
+      setFavorites((prev) => {
+        const next = new Set(prev);
+        if (nextFavorite) next.delete(name);
+        else next.add(name);
+        return next;
+      });
+    }
+  };
   const [registry, setRegistry] = useState<string>(() => {
     if (typeof window !== "undefined") {
       return localStorage.getItem("recipes-registry") ?? "all";
@@ -43,6 +75,12 @@ export function RecipesBrowser({
     }
     return false;
   });
+  const [showFavoritesOnly, setShowFavoritesOnly] = useState<boolean>(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("recipes-favorites-only") === "true";
+    }
+    return false;
+  });
 
   useEffect(() => {
     localStorage.setItem("recipes-registry", registry);
@@ -56,6 +94,10 @@ export function RecipesBrowser({
     localStorage.setItem("recipes-running-only", String(showRunningOnly));
   }, [showRunningOnly]);
 
+  useEffect(() => {
+    localStorage.setItem("recipes-favorites-only", String(showFavoritesOnly));
+  }, [showFavoritesOnly]);
+
   const [openRecipe, setOpenRecipe] = useState<string | null>(null);
 
   const registries = useMemo(() => {
@@ -67,13 +109,14 @@ export function RecipesBrowser({
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
     return recipes.filter((r) => {
+      if (showFavoritesOnly && !favorites.has(r.name)) return false;
       if (showRunningOnly && !running.has(r.name)) return false;
       if (registry !== "all" && r.registry !== registry) return false;
       if (!term) return true;
       const hay = `${r.name} ${r.model} ${r.description ?? ""} ${r.runtime}`.toLowerCase();
       return hay.includes(term);
     });
-  }, [recipes, registry, search, showRunningOnly, running]);
+  }, [recipes, registry, search, showRunningOnly, showFavoritesOnly, favorites, running]);
 
   const byRegistry = useMemo(() => {
     const m = new Map<string, RecipeListItem[]>();
@@ -94,12 +137,14 @@ export function RecipesBrowser({
     })),
   ];
 
-  const hasActiveFilters = registry !== "all" || search !== "" || showRunningOnly;
+  const hasActiveFilters =
+    registry !== "all" || search !== "" || showRunningOnly || showFavoritesOnly;
 
   const clearFilters = () => {
     setRegistry("all");
     setSearch("");
     setShowRunningOnly(false);
+    setShowFavoritesOnly(false);
   };
 
   return (
@@ -135,6 +180,11 @@ export function RecipesBrowser({
               placeholder="Registry"
             />
           </div>
+          <label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs text-zinc-600 select-none hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800">
+            <Switch checked={showFavoritesOnly} onCheckedChange={setShowFavoritesOnly} />
+            Favorites
+            {favoritesCount > 0 && <span className="text-zinc-400">({favoritesCount})</span>}
+          </label>
           <label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs text-zinc-600 select-none hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800">
             <Switch checked={showRunningOnly} onCheckedChange={setShowRunningOnly} />
             Running
@@ -176,6 +226,7 @@ export function RecipesBrowser({
                 <table className="w-full text-sm">
                   <thead className="border-b border-zinc-200 bg-zinc-50 text-left text-xs font-medium tracking-wider text-zinc-500 uppercase dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400">
                     <tr>
+                      <th className="w-8 py-2 pr-1 pl-4"></th>
                       <th className="px-4 py-2">Name</th>
                       <th className="px-4 py-2">Model</th>
                       <th className="px-4 py-2">Nodes</th>
@@ -185,6 +236,27 @@ export function RecipesBrowser({
                   <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
                     {rows.map((r) => (
                       <tr key={r.name} className="hover:bg-zinc-50 dark:hover:bg-zinc-950">
+                        <td className="py-2 pr-1 pl-4">
+                          <button
+                            type="button"
+                            onClick={() => toggleFavorite(r.name)}
+                            aria-pressed={favorites.has(r.name)}
+                            aria-label={
+                              favorites.has(r.name) ? "Remove from favorites" : "Add to favorites"
+                            }
+                            title={
+                              favorites.has(r.name) ? "Remove from favorites" : "Add to favorites"
+                            }
+                            className="flex cursor-pointer items-center text-zinc-300 transition-colors hover:text-amber-500 dark:text-zinc-600"
+                          >
+                            <Star
+                              size={15}
+                              className={
+                                favorites.has(r.name) ? "fill-amber-400 text-amber-400" : ""
+                              }
+                            />
+                          </button>
+                        </td>
                         <td className="px-4 py-2 font-mono text-xs">
                           <div className="flex items-center gap-2">
                             <RecipeInfoPopover name={r.name}>
