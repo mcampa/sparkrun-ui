@@ -8,6 +8,7 @@ import * as logs from "./procedures/logs";
 import * as monitor from "./procedures/monitor";
 import * as chat from "./procedures/chat";
 import * as update from "./procedures/update";
+import * as favorites from "./procedures/favorites";
 
 export const router = {
   status: {
@@ -52,6 +53,10 @@ export const router = {
   },
   update: {
     stream: update.stream,
+  },
+  favorites: {
+    list: favorites.list,
+    toggle: favorites.toggle,
   },
 };
 
