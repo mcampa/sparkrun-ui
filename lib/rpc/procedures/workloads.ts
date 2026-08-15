@@ -1,7 +1,7 @@
 import { os, ORPCError } from "@orpc/server";
 import { z } from "zod";
 import { runSparkrun, runSparkrunJson } from "@/lib/sparkrun";
-import { ClusterStatusSchema } from "@/lib/schemas";
+import { ClusterStatusSchema, findWorkload } from "@/lib/schemas";
 
 export const stop = os
   .input(z.object({ clusterId: z.string().min(1) }))
@@ -33,14 +33,21 @@ export const health = os
     const status = ClusterStatusSchema.parse(
       await runSparkrunJson(["cluster", "status", "--json"]),
     );
-    const w = status.solo_entries.find((e) => e.cluster_id === input.clusterId);
+    const w = findWorkload(status, input.clusterId);
     if (!w) {
       return { ready: false, state: "not_found", reason: "Workload no longer running." };
     }
-    if (!w.host || !w.meta.port) {
+    const hosts: string[] = Array.isArray(w.meta.hosts) && w.meta.hosts.length
+      ? w.meta.hosts
+      : (w.host ? [w.host] : []);
+    const head = hosts[0];
+    if (!head || !w.meta.port) {
       return { ready: false, state: "starting", reason: "Container has no host:port yet." };
     }
-    return probeReady(w.host, w.meta.port, signal);
+    // For grouped (multi-node) workloads meta.hosts lists every rank; probe
+    // the head (rank 0) which owns the API server. w.host may be a
+    // comma-joined display string, never a valid URL host.
+    return probeReady(head, w.meta.port, signal);
   });
 
 async function probeReady(host: string, port: number, signal?: AbortSignal): Promise<Health> {
